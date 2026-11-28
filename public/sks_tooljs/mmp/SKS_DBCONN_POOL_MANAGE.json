@@ -1,0 +1,16 @@
+{
+  "autoscript": "SKS_DBCONN_POOL_MANAGE",
+  "description": "查询当前 JVM 的 Maximo 数据库连接池及当前占用用户",
+  "version": "1.0.2",
+  "active": 1,
+  "loglevel": "INFO",
+  "scriptlanguage": "JavaScript",
+  "interface": 0,
+  "variables": [],
+  "launchPoints": [],
+  "status": "Draft",
+  "langcode": "ZH",
+  "userdefined": 1,
+  "autoscriptid": 0,
+  "ibm_packagepath": "cn.shoukaiseki.tools.mmp"
+}

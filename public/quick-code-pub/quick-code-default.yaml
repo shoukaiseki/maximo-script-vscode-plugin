@@ -180,6 +180,48 @@ javascript:
           /** @type {psdi.mbo.MboSet} */
           var mboSet = dataBean.getMboSet()
           logger.info("[" + scriptName + "] mboSet=" + mboSet)
+      - name: "二次确认提示"
+        remark: "MXApplicationYesNoCancelException二次确认提示"
+        code: |
+          /**
+          * 是否确认执行提示框
+          * 
+            if (!yesOrNo(mbo.getUserInfo()),"ibm_po","yesOrNoToUpdatePrlineLocqty") {
+              logger.info("[" + scriptName + "] 用户取消");
+              return
+            }
+          * 
+          * @param {psdi.security.UserInfo} userInfo - 用户信息
+          * @param {java.lang.String} msgGroup - 消息组
+          * @param {java.lang.String} msgKey - 消息键
+          */
+          function yesOrNoMsg(userInfo,msgGroup,msgKey) {
+              //如果msgKey在多个地方使用,则需要新建独立的方法
+            var inputId = "ibm_po__"+msgGroup+"__"+msgKey;
+            var input = MXApplicationYesNoCancelException.getUserInput(
+              inputId,
+              MXServer.getMXServer(),
+              userInfo
+            );
+
+            switch (input) {
+              case MXApplicationYesNoCancelException.NULL:
+                // 显式传入 Object[]，避免 null 同时匹配 Object[] 和 Throwable 重载。
+                throw new MXApplicationYesNoCancelException(
+                  inputId,
+                  msgGroup,
+                  msgKey,
+                  Java.to([], "java.lang.Object[]")
+                );
+              case MXApplicationYesNoCancelException.OK:
+              case MXApplicationYesNoCancelException.YES:
+                return true;
+              case MXApplicationYesNoCancelException.CANCEL:
+              default:
+                return false;
+            }
+          }
+
 
   - name: "导入java常用包"
     childrens:

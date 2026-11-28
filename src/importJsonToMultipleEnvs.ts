@@ -20,7 +20,8 @@ export type JsonImportKind =
   | 'sigoption'
   | 'maxobjectcfg'
   | 'maxattributecfg'
-  | 'domain';
+  | 'domain'
+  | 'maxlabels';
 
 /** 导入参数勾选项 */
 interface KindOption {
@@ -40,6 +41,8 @@ interface ImportSpec {
   singleKeys: string[];
   /** 发往服务端的数组包装字段 */
   outKey: string;
+  /** 是否接受根节点直接为数组（默认 true；为 false 时只认 wrapperKeys） */
+  allowRootArray?: boolean;
   batchSize?: number;
   options: KindOption[];
   buildQuery(selected: string[], env: EnvironmentConfig): Record<string, string>;
@@ -245,6 +248,7 @@ const SPECS: Record<JsonImportKind, ImportSpec> = {
     wrapperKeys: ['domainList'],
     singleKeys: [],
     outKey: 'domainList',
+    allowRootArray: false,
     options: [
       { key: 'allLangcode', label: '导入多语言数据（sks:langdata）', picked: true },
       { key: 'dmDeploySet', label: '启用迁移模式(dmDeploySet)', picked: false },
@@ -278,6 +282,32 @@ const SPECS: Record<JsonImportKind, ImportSpec> = {
       }
       return q;
     }
+  },
+  maxlabels: {
+    kind: 'maxlabels',
+    label: '应用XML多语言 MAXLABELS',
+    script: 'SKS_MIGRATEAPI_CONFIGUR',
+    wrapperKeys: ['maxlabelsList'],
+    singleKeys: [],
+    outKey: 'maxlabelsList',
+    allowRootArray: false,
+    batchSize: 500,
+    options: [
+      { key: 'allLangcode', label: '导入多语言数据（sks:langdata）', picked: true },
+      { key: 'dmDeploySet', label: '启用迁移模式(dmDeploySet)', picked: false }
+    ],
+    buildQuery(selected, env) {
+      const q: Record<string, string> = {
+        _action: 'import',
+        _onlyFunctions: 'mlmaxlabels',
+        _langcode: langOf(env),
+        _allLangcode: selected.indexOf('allLangcode') >= 0 ? 'true' : 'false'
+      };
+      if (selected.indexOf('dmDeploySet') >= 0) {
+        q.dmDeploySet = 'true';
+      }
+      return q;
+    }
   }
 };
 
@@ -290,7 +320,7 @@ function buildQueryString(query: Record<string, string>): string {
 /** 从导入 JSON 中提取数据行（兼容数组 / 包装对象 / 单对象） */
 function extractRows(parsed: any, spec: ImportSpec): any[] | null {
   if (Array.isArray(parsed)) {
-    return parsed;
+    return spec.allowRootArray === false ? null : parsed;
   }
   if (!parsed || typeof parsed !== 'object') {
     return null;

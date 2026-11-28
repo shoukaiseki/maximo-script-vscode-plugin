@@ -1,7 +1,7 @@
 {
   "autoscript": "SKS_MIGRATEAPI_MAXATTRIBUTECFG",
   "description": "属性配置(MAXATTRIBUTECFG)多语言迁移API(查询/详情/导出/导入)",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "active": 1,
   "loglevel": "INFO",
   "scriptlanguage": "JavaScript",

@@ -1,0 +1,16 @@
+{
+  "autoscript": "AUSKS_CRONTASK_AUTO_CLOSE_DBCONN",
+  "description": "定时清理持续占用超过阈值的 Maximo 数据库连接",
+  "version": "1.0.0",
+  "active": 1,
+  "loglevel": "INFO",
+  "scriptlanguage": "JavaScript",
+  "interface": 0,
+  "variables": [],
+  "launchPoints": [],
+  "status": "Draft",
+  "langcode": "ZH",
+  "userdefined": 1,
+  "autoscriptid": 0,
+  "ibm_packagepath": "cn.shoukaiseki.tools"
+}

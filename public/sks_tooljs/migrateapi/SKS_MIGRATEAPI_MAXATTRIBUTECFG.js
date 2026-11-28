@@ -389,6 +389,10 @@ function buildWhere(config) {
   var objectname = bodyOrParam(config, ["objectname", "OBJECTNAME"]);
   var attributename = bodyOrParam(config, ["attributename", "ATTRIBUTENAME"]);
   var value = bodyOrParam(config, ["value", "VALUE", "description", "DESCRIPTION"]);
+  var title = bodyOrParam(config, ["title", "TITLE"]);
+  var remarks = bodyOrParam(config, ["remarks", "REMARKS"]);
+  var langcode = String(config._langcode || "").toUpperCase();
+  var baseLang = getBaseLang();
   if (objectname !== null) {
     conds.push(likeCond("objectname", String(objectname)));
   }
@@ -396,19 +400,27 @@ function buildWhere(config) {
     conds.push(likeCond("attributename", String(attributename)));
   }
   if (value !== null) {
-    conds.push(buildValueCond(String(value), String(config._langcode || "").toUpperCase(), getBaseLang()));
+    conds.push(buildValueCond(String(value), langcode, baseLang));
+  }
+  if (title !== null) {
+    conds.push(buildValueCond(String(title), langcode, baseLang, ["TITLE"]));
+  }
+  if (remarks !== null) {
+    conds.push(buildValueCond(String(remarks), langcode, baseLang, ["REMARKS"]));
   }
   return conds.length > 0 ? conds.join(" and ") : "1=1";
 }
 
 /**
- * 值搜索: TITLE / REMARKS 任一匹配; 非基础语言时同时匹配 L_MAXATTRIBUTECFG 译文
+ * 值搜索: 默认 TITLE / REMARKS 任一匹配; 传入 fields 时只匹配指定字段
+ * 非基础语言时同时匹配 L_MAXATTRIBUTECFG 译文
  * @param {string} input 以 "=" 开头精确匹配
  * @param {string} langcode
  * @param {string} baseLang
+ * @param {string[]} [fields] 限定字段, 默认 ML_FIELDS
  * @returns {string}
  */
-function buildValueCond(input, langcode, baseLang) {
+function buildValueCond(input, langcode, baseLang, fields) {
   var val = String(input).trim();
   var exact = val.charAt(0) === "=";
   if (exact) {
@@ -416,18 +428,18 @@ function buildValueCond(input, langcode, baseLang) {
   }
   var like = exact ? val.toUpperCase() : (val.indexOf("%") >= 0 ? val : "%" + val + "%").toUpperCase();
   var op = exact ? "=" : "like";
-  var fields = ML_FIELDS;
+  var cols = fields && fields.length > 0 ? fields : ML_FIELDS;
   var baseConds = [];
-  for (var i = 0; i < fields.length; i++) {
-    baseConds.push("upper(MAXATTRIBUTECFG." + fields[i] + ") " + op + " '" + escapeSql(like) + "'");
+  for (var i = 0; i < cols.length; i++) {
+    baseConds.push("upper(MAXATTRIBUTECFG." + cols[i] + ") " + op + " '" + escapeSql(like) + "'");
   }
   var cond = "(" + baseConds.join(" or ") + ")";
   if (!langcode || langcode === baseLang) {
     return cond;
   }
   var mlConds = [];
-  for (var j = 0; j < fields.length; j++) {
-    mlConds.push("upper(l." + fields[j].toLowerCase() + ") " + op + " '" + escapeSql(like) + "'");
+  for (var j = 0; j < cols.length; j++) {
+    mlConds.push("upper(l." + cols[j].toLowerCase() + ") " + op + " '" + escapeSql(like) + "'");
   }
   return "(" + cond + " or exists (select 1 from l_maxattributecfg l where l.ownerid = MAXATTRIBUTECFG.MAXATTRIBUTEID" +
     " and upper(l.langcode) = '" + escapeSql(langcode) + "'" +
@@ -574,13 +586,41 @@ function buildLabelRow(mbo, config) {
     ATTRIBUTENAME: mboStr(mbo, "ATTRIBUTENAME"),
     TITLE: resolveMboLangValue(mbo, "TITLE", langcode),
     REMARKS: resolveMboLangValue(mbo, "REMARKS", langcode),
-    MAXTYPE: mboStr(mbo, "MAXTYPE"),
+    ALIAS: mboStr(mbo, "ALIAS"),
+    AUTOKEYNAME: mboStr(mbo, "AUTOKEYNAME"),
+    ATTRIBUTENO: mboIntValue(mbo, "ATTRIBUTENO"),
+    CANAUTONUM: mboIntValue(mbo, "CANAUTONUM"),
+    CLASSNAME: mboStr(mbo, "CLASSNAME"),
+    COLUMNNAME: mboStr(mbo, "COLUMNNAME"),
+    DEFAULTVALUE: mboStr(mbo, "DEFAULTVALUE"),
+    DOMAINID: mboStr(mbo, "DOMAINID"),
+    EAUDITENABLED: mboIntValue(mbo, "EAUDITENABLED"),
+    ENTITYNAME: mboStr(mbo, "ENTITYNAME"),
+    ESIGENABLED: mboIntValue(mbo, "ESIGENABLED"),
+    ISLDOWNER: mboIntValue(mbo, "ISLDOWNER"),
+    ISPOSITIVE: mboIntValue(mbo, "ISPOSITIVE"),
     LENGTH: mboIntValue(mbo, "LENGTH"),
+    MAXTYPE: mboStr(mbo, "MAXTYPE"),
+    MUSTBE: mboIntValue(mbo, "MUSTBE"),
     REQUIRED: mboIntValue(mbo, "REQUIRED"),
     PERSISTENT: mboIntValue(mbo, "PERSISTENT"),
-    DOMAINID: mboStr(mbo, "DOMAINID"),
-    ALIAS: mboStr(mbo, "ALIAS"),
-    MAXATTRIBUTEID: mboLongValue(mbo, "MAXATTRIBUTEID")
+    PRIMARYKEYCOLSEQ: mboIntValue(mbo, "PRIMARYKEYCOLSEQ"),
+    SAMEASATTRIBUTE: mboStr(mbo, "SAMEASATTRIBUTE"),
+    SAMEASOBJECT: mboStr(mbo, "SAMEASOBJECT"),
+    SCALE: mboIntValue(mbo, "SCALE"),
+    USERDEFINED: mboIntValue(mbo, "USERDEFINED"),
+    CHANGED: mboStr(mbo, "CHANGED"),
+    SEARCHTYPE: mboStr(mbo, "SEARCHTYPE"),
+    MLSUPPORTED: mboIntValue(mbo, "MLSUPPORTED"),
+    MLINUSE: mboIntValue(mbo, "MLINUSE"),
+    HANDLECOLUMNNAME: mboStr(mbo, "HANDLECOLUMNNAME"),
+    MAXATTRIBUTEID: mboLongValue(mbo, "MAXATTRIBUTEID"),
+    RESTRICTED: mboIntValue(mbo, "RESTRICTED"),
+    LOCALIZABLE: mboIntValue(mbo, "LOCALIZABLE"),
+    TEXTDIRECTION: mboStr(mbo, "TEXTDIRECTION"),
+    COMPLEXEXPRESSION: mboStr(mbo, "COMPLEXEXPRESSION"),
+    EXTENDED: mboIntValue(mbo, "EXTENDED"),
+    ROWSTAMP: mboStr(mbo, "ROWSTAMP")
   };
   row["sks:ref"] = String(row.OBJECTNAME) + "/" + String(row.ATTRIBUTENAME);
   row._status = "success";
