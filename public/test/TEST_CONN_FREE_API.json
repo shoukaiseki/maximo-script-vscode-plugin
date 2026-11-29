@@ -1,0 +1,16 @@
+{
+  "autoscript": "TEST_CONN_FREE_API",
+  "description": "测试maximo连接池释放,使用不常用的用户APIKEY调用,这样才能更直观看到结果",
+  "version": "1.0.26",
+  "active": 1,
+  "loglevel": "INFO",
+  "scriptlanguage": "JavaScript",
+  "interface": 0,
+  "variables": [],
+  "launchPoints": [],
+  "status": "Draft",
+  "langcode": "ZH",
+  "userdefined": 1,
+  "autoscriptid": 0,
+  "ibm_packagepath": "cn.shoukaiseki.test"
+}

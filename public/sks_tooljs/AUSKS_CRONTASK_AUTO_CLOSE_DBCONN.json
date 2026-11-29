@@ -1,7 +1,7 @@
 {
   "autoscript": "AUSKS_CRONTASK_AUTO_CLOSE_DBCONN",
-  "description": "定时清理持续占用超过阈值的 Maximo 数据库连接",
-  "version": "1.0.0",
+  "description": "定时清理超龄数据库连接，并提供按 conRefId 批量 freeConnection 接口",
+  "version": "1.0.2",
   "active": 1,
   "loglevel": "INFO",
   "scriptlanguage": "JavaScript",
