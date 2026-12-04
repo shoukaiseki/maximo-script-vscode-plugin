@@ -1,0 +1,16 @@
+{
+  "autoscript": "SKS_DBCONN_CONN_UTILS",
+  "description": "数据库连接池公共方法：used 池快照、当前连接 UID、按 conRefId 批量回收",
+  "version": "1.0.3",
+  "active": 1,
+  "loglevel": "INFO",
+  "scriptlanguage": "JavaScript",
+  "interface": 0,
+  "variables": [],
+  "launchPoints": [],
+  "status": "Draft",
+  "langcode": "ZH",
+  "userdefined": 1,
+  "autoscriptid": 0,
+  "ibm_packagepath": "cn.shoukaiseki.tools.common"
+}

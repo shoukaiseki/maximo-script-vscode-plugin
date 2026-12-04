@@ -1,7 +1,7 @@
 {
   "autoscript": "TEST_CONN_FREE_API",
   "description": "测试maximo连接池释放,使用不常用的用户APIKEY调用,这样才能更直观看到结果",
-  "version": "1.0.26",
+  "version": "1.0.32",
   "active": 1,
   "loglevel": "INFO",
   "scriptlanguage": "JavaScript",

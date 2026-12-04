@@ -186,7 +186,7 @@ javascript:
           /**
           * 是否确认执行提示框
           * 
-            if (!yesOrNo(mbo.getUserInfo()),"ibm_po","yesOrNoToUpdatePrlineLocqty") {
+            if (!yesOrNoMsg(mbo.getUserInfo(),"ibm_po","yesOrNoToUpdatePrlineLocqty")) {
               logger.info("[" + scriptName + "] 用户取消");
               return
             }

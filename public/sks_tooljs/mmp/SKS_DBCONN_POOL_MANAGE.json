@@ -1,7 +1,7 @@
 {
   "autoscript": "SKS_DBCONN_POOL_MANAGE",
   "description": "查询当前 JVM 的 Maximo 数据库连接池及当前占用用户",
-  "version": "1.0.3",
+  "version": "1.0.9",
   "active": 1,
   "loglevel": "INFO",
   "scriptlanguage": "JavaScript",

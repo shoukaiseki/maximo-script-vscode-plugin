@@ -2,16 +2,23 @@
 /* eslint-disable no-redeclare */
 /* eslint-disable no-undef */
 // @ts-nocheck
-// 数据库连接池查询接口（只读）
+// 数据库连接池查询/回收接口
 //
 // 调用方式:
 //   GET/POST /maximo/api/script/SKS_DBCONN_POOL_MANAGE?_action=list
 //   GET/POST /maximo/api/script/SKS_DBCONN_POOL_MANAGE
-//        _action 可省略，默认 list；当前仅支持 list，POST 无需请求 body
+//        _action 可省略，默认 list；POST 无需请求 body
 //        → { status:"success", data:{ summary, list, warning? }, message }
-//        失败 → { status:"error", data:null, message }
 //
-// 返回字段:
+//   GET/POST /maximo/api/script/SKS_DBCONN_POOL_MANAGE?_action=free&conRefIds=12,15
+//   POST body: { "conRefIds": [12, 15] }
+//   可选 _dryRun=true：只匹配连接，不执行 freeConnection
+//        → { status:"success", data:{ requested, matched, freed, skippedSelf,
+//              notFound, failed, dryRun }, message }
+//
+// 失败 → { status:"error", data:null, message }
+//
+// 返回字段(list):
 //   summary.usedCount              当前 JVM used 池连接数，等于 list.length
 //   summary.freeCount              当前 JVM free 池连接数
 //   summary.totalCount             usedCount + freeCount
@@ -27,10 +34,12 @@
 //
 // 说明:
 //   1. loginUserName 是当前占用用户，不是物理连接的原始创建用户；连接复用后无法追溯原始创建者。
-//   2. 接口只查询请求实际到达的 JVM；集群环境需分别调用各节点。
-//   3. 仅读取连接池和 WatchDog 快照，不关闭、归还连接，也不提交或回滚事务。
+//   2. 接口只查询/回收请求实际到达的 JVM；集群环境需分别调用各节点。
+//   3. list 仅读取连接池和 WatchDog 快照；free 递减引用计数并归还连接池，
+//      当前请求自身连接会被跳过，不做 DB2 FORCE APPLICATION 物理断开。
 //   4. WatchDog 无数据时仍返回用户和 SPID；可将 maximo.dbconnection 日志设为 INFO 后重试。
-//   5. 使用 Maximo Script API 原生认证；管理模式下禁止执行。
+//   5. 连接池快照、UID、按 conRefId 回收逻辑来自公共脚本 SKS_DBCONN_CONN_UTILS。
+//   6. 使用 Maximo Script API 原生认证；管理模式下禁止执行。
 /// <reference path="@javaapi/global.d.ts" />
 load("nashorn:mozilla_compat.js");
 
@@ -72,8 +81,19 @@ function main() {
         if (!action) {
             action = "list";
         }
-        if (action !== "list") {
-            throw new Error("不支持的 _action: " + action + "，仅支持 list");
+        if (action !== "list" && action !== "free") {
+            throw new Error("不支持的 _action: " + action + "，仅支持 list / free");
+        }
+
+        if (action === "free") {
+            var freeData = actionFree();
+            responseBody = JSON.stringify({
+                status: "success",
+                data: freeData,
+                message: "已对 " + freeData.freed.length + " 个连接执行 freeConnection"
+                    + (freeData.dryRun ? "（dryRun，未实际执行）" : "")
+            });
+            return;
         }
 
         responseBody = JSON.stringify({
@@ -89,6 +109,36 @@ function main() {
             message: getSimpleErrorMessage(error)
         });
     }
+}
+
+function actionFree() {
+    var rawIds = getQueryParam("conRefIds");
+    if (!rawIds) {
+        try {
+            var body = JSON.parse(String(requestBody || "{}"));
+            if (body !== null && body !== undefined && body.conRefIds !== null && body.conRefIds !== undefined) {
+                rawIds = body.conRefIds;
+            }
+        } catch (ignored) { }
+    }
+    if (rawIds === "" || rawIds === null || rawIds === undefined) {
+        throw new Error("conRefIds 不能为空，示例：?_action=free&conRefIds=12,15");
+    }
+
+    var dryRunValue = getQueryParam("_dryRun");
+    var dryRun = dryRunValue === "true" || dryRunValue === "1";
+    var connUtils = service.invokeScript("SKS_DBCONN_CONN_UTILS");
+    var currentUid = connUtils.getCurrentUid(typeof userInfo === "undefined" ? null : userInfo);
+    var result = connUtils.freeByConRefIds(rawIds, dryRun, currentUid);
+
+    for (var i = 0; i < result.failed.length; i++) {
+        logger.error("[" + scriptName + "] freeConnection 失败，conRefId="
+            + result.failed[i].conRefId + "，" + result.failed[i].message);
+    }
+    if (result.freed.length > 0) {
+        logger.warn("[" + scriptName + "] 已 freeConnection " + result.freed.length + " 个连接");
+    }
+    return result;
 }
 
 function actionList() {

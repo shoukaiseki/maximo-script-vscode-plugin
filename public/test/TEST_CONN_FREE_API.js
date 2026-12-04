@@ -174,6 +174,7 @@ function process1() {
     var ind=0
 
     while (rs.next()) {
+      //加上这个,游标没遍历完,如果不close,连接不会释放
       if(++ind>2){
         break;
       }
@@ -188,8 +189,8 @@ function process1() {
     _sleep()
   } finally {
     if (conn) {
-      //已验证,注释掉这个也会自动释放连接的
-      try { mxserver.getDBManager().freeConnection(connKey, conn); } catch (ignored) { }
+      //已验证,如果查询游标遍历完了,注释掉这个也会自动释放连接的
+      // try { mxserver.getDBManager().freeConnection(connKey, conn); } catch (ignored) { }
     }
   }
   return rows;
@@ -204,6 +205,16 @@ function process() {
     debugPrint("person.count=" + mboSet.count())
     //以第一次获取的MboSet的事务为准,最后只调用这个mboset的save方法,其它mboset都不要调用save,否则不是同一事务
     mxt = mboSet.getMXTransaction()
+
+    var ind=0
+
+    for (var mbo = mboSet.moveFirst(); mbo != null; mbo = mboSet.moveNext()) {
+      if(++ind>2){
+        break;
+      }
+      debugPrint("mbo.getString('PERSONID')=" + mbo.getString("PERSONID"))
+      
+    }
 
     //示例:service获取的MboSet,使用全局事务
     var tx2MboSet = service.getMboSet("ASSET", userInfo)
@@ -238,8 +249,9 @@ function process() {
 function _sleep() {
   // 一次性等待到底（无心跳）
   try {
+    debugPrint("thread sleep start")
     Thread.sleep(WAIT_TIME_MS);
-    debugPrint("thread sleep")
+    debugPrint("thread sleep end")
   } catch (e) {
     logger.error("[" + scriptName + "]-------------等待被中断: ", e)
     debugPrint("error")
