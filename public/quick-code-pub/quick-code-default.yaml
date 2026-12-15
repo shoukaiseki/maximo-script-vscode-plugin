@@ -129,6 +129,14 @@ javascript:
         code: |
           service.log_error("\x1b[31m[" + scriptName + "]-------------" + ""+"\x1b[0m")
 
+  - name: "maximo常用方法"
+    childrens:
+      - name: "获取mboset执行的sql"
+        remark: "获取mboset执行的sql"
+        code: |
+          /** @type {psdi.mbo.MboUtils} */
+          var MboUtils = Java.type("psdi.mbo.MboUtils");
+          var sqlTmp = MboUtils.getSelectStatementForMboSet(mboSet, false)
   - name: "java常用方法"
     childrens:
       - name: "刷新页面"
