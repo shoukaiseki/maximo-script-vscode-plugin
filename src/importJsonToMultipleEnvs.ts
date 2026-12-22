@@ -317,10 +317,14 @@ function buildQueryString(query: Record<string, string>): string {
     .join('&');
 }
 
-/** 从导入 JSON 中提取数据行（兼容数组 / 包装对象 / 单对象） */
-function extractRows(parsed: any, spec: ImportSpec): any[] | null {
+/**
+ * 从导入 JSON 中提取数据行（兼容数组 / 包装对象 / 单对象）
+ * 同时返回命中的根节点名：源文件为 maxObjects 结构时必须原样用 maxObjects 发送，
+ * 否则服务端会把对象级定义当成多语言行处理（如 MAXATTRIBUTECFG 缺少 ATTRIBUTENAME 逐条失败）
+ */
+function extractRows(parsed: any, spec: ImportSpec): { rows: any[], bodyKey: string } | null {
   if (Array.isArray(parsed)) {
-    return spec.allowRootArray === false ? null : parsed;
+    return spec.allowRootArray === false ? null : { rows: parsed, bodyKey: spec.outKey };
   }
   if (!parsed || typeof parsed !== 'object') {
     return null;
@@ -332,13 +336,13 @@ function extractRows(parsed: any, spec: ImportSpec): any[] | null {
     }
     for (const key of spec.wrapperKeys) {
       if (Array.isArray(container[key])) {
-        return container[key];
+        return { rows: container[key], bodyKey: key };
       }
     }
   }
   for (const key of spec.singleKeys) {
     if (parsed[key]) {
-      return [parsed];
+      return { rows: [parsed], bodyKey: spec.outKey };
     }
   }
   return null;
@@ -385,6 +389,7 @@ function mergeResponse(totals: ImportTotals, body: any): void {
 async function importToEnv(
   spec: ImportSpec,
   rows: any[],
+  bodyKey: string,
   selected: string[],
   env: EnvironmentConfig,
   logger: vscode.LogOutputChannel
@@ -411,7 +416,7 @@ async function importToEnv(
       const result = await httpRequestToMaximo({
         url,
         method: 'POST',
-        data: { [spec.outKey]: batch },
+        data: { [bodyKey]: batch },
         timeout: 1800000,
         ...overridesOf(env),
         logger
@@ -545,8 +550,8 @@ export class ImportJsonPanel {
   private countRows(spec: ImportSpec): number {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8').replace(/^\uFEFF/, '').trim());
-      const rows = extractRows(parsed, spec);
-      return rows ? rows.length : 0;
+      const extracted = extractRows(parsed, spec);
+      return extracted ? extracted.rows.length : 0;
     } catch (e) {
       return 0;
     }
@@ -569,9 +574,14 @@ export class ImportJsonPanel {
     }
 
     let rows: any[] | null = null;
+    let bodyKey = spec.outKey;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8').replace(/^\uFEFF/, '').trim());
-      rows = extractRows(parsed, spec);
+      const extracted = extractRows(parsed, spec);
+      if (extracted) {
+        rows = extracted.rows;
+        bodyKey = extracted.bodyKey;
+      }
     } catch (e: any) {
       this.panel.webview.postMessage({ command: 'importError', error: `解析 JSON 失败: ${e.message}` });
       return;
@@ -591,7 +601,7 @@ export class ImportJsonPanel {
     try {
       for (const env of envs) {
         this.panel.webview.postMessage({ command: 'envStart', envnum: env.envnum });
-        const result = await importToEnv(spec, rows, selected, env, this.logger);
+        const result = await importToEnv(spec, rows, bodyKey, selected, env, this.logger);
         this.panel.webview.postMessage({ command: 'envResult', result });
       }
     } finally {

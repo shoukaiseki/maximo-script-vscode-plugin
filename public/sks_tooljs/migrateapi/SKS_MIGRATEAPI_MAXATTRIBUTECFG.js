@@ -39,7 +39,7 @@
  *
  * 说明:
  *   基础语言列(TITLE/REMARKS)为 NOT NULL, 空值为占位符 ~null~;
- *   非基础语言会话下 setMLValue 只写 L_MAXATTRIBUTECFG, 基础列在导入后切换基础语言补写。
+ *   非基础语言会话下 setMLValue 只写 L_MAXATTRCFG, 基础列在导入后切换基础语言补写。
  */
 /** @type {psdi.util.MXApplicationException} */
 var MXApplicationException = Java.type("psdi.util.MXApplicationException");
@@ -413,7 +413,7 @@ function buildWhere(config) {
 
 /**
  * 值搜索: 默认 TITLE / REMARKS 任一匹配; 传入 fields 时只匹配指定字段
- * 非基础语言时同时匹配 L_MAXATTRIBUTECFG 译文
+ * 非基础语言时同时匹配 L_MAXATTRCFG 译文
  * @param {string} input 以 "=" 开头精确匹配
  * @param {string} langcode
  * @param {string} baseLang
@@ -441,7 +441,7 @@ function buildValueCond(input, langcode, baseLang, fields) {
   for (var j = 0; j < cols.length; j++) {
     mlConds.push("upper(l." + cols[j].toLowerCase() + ") " + op + " '" + escapeSql(like) + "'");
   }
-  return "(" + cond + " or exists (select 1 from l_maxattributecfg l where l.ownerid = MAXATTRIBUTECFG.MAXATTRIBUTEID" +
+  return "(" + cond + " or exists (select 1 from l_maxattrcfg l where l.ownerid = MAXATTRIBUTECFG.MAXATTRIBUTEID" +
     " and upper(l.langcode) = '" + escapeSql(langcode) + "'" +
     " and (" + mlConds.join(" or ") + ")))";
 }
@@ -754,7 +754,7 @@ function mboIntValue(mbo, attr) {
 }
 
 /**
- * 取多语言字段指定语言的值(框架自动合并 L_MAXATTRIBUTECFG)
+ * 取多语言字段指定语言的值(框架自动合并 L_MAXATTRCFG)
  * @param {psdi.mbo.Mbo} mbo
  * @param {string} field
  * @param {string} lang
