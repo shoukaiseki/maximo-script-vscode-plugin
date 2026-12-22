@@ -41,6 +41,13 @@
 //                              不传时执行请求体中出现的全部功能(默认全开)
 //   _enableDelete=true         [import] 默认 false; true 时属性行 delete:true 执行实际删除,
 //                              false 时只跳过并计数(安全策略)。delete:true 的行不写多语言。
+//   _syncUniqueColumn=true     [import] 默认 false; true 时以 JSON unqiueColumn 为准对齐主键:
+//                              新增对象创建时直接使用自定义主键名(不再残留 <对象名>ID 自动主键),
+//                              已存在对象把旧主键列就地改名为新主键列(属性已存在时切换 PK 标记)。
+//   _syncAttributes=true       [import] 默认 false; true 时以 JSON attributes 为快照,
+//                              把目标对象上 JSON 中不存在的属性标记删除; 实际删除仍需
+//                              _enableDelete=true, 否则只记录日志不删除(安全策略)。
+//                              自动跳过 ROWSTAMP/HASLD/SITEID/ORGID/*_LONGDESCRIPTION 等平台属性。
 //   _debug=true                返回 debugMsg
 //
 // MAXTYPE/LENGTH/SCALE 与源逻辑的差异(用户明确要求):
@@ -197,7 +204,9 @@ function process() {
     + ", dmDeploySet=" + config.dmDeploySet
     + ", ignoreAttributes=" + config.ignoreAttributes
     + ", ignoreRelationships=" + config.ignoreRelationships
-    + ", enableDelete=" + config.enableDelete);
+    + ", enableDelete=" + config.enableDelete
+    + ", syncUniqueColumn=" + config.syncUniqueColumn
+    + ", syncAttributes=" + config.syncAttributes);
   if (action === "import") {
     return doImport(config);
   }
@@ -220,7 +229,9 @@ function buildConfig(action) {
     ignoreRelationships: (qparam("ignoreRelationships") === "true"),
     ignoreDefVal: (qparam("ignoreDefVal") === "true"),
     allLangcode: (qparam("_allLangcode") === "true"),
-    enableDelete: (qparam("_enableDelete") === "true" || qparam("enableDelete") === "true")
+    enableDelete: (qparam("_enableDelete") === "true" || qparam("enableDelete") === "true"),
+    syncUniqueColumn: (qparam("_syncUniqueColumn") === "true" || qparam("syncUniqueColumn") === "true"),
+    syncAttributes: (qparam("_syncAttributes") === "true" || qparam("syncAttributes") === "true")
   };
 }
 
@@ -1199,6 +1210,8 @@ function doImportConfigur(config) {
   };
 
   var grand = { successSum: 0, failSum: 0, ignoreSum: 0 };
+  // 多语言补写延后到全部对象结构处理完之后, 避免新增对象在字段/关系尚未全部保存时写 ML 报错
+  var mlPending = [];
 
   for (var i = 0; i < maxObjects.length; i++) {
     var def = maxObjects[i];
@@ -1247,14 +1260,9 @@ function doImportConfigur(config) {
       debugPrint("stack for " + objectName + ":\n" + getErrorStackTrace(e));
       logger.error("[" + scriptName + "] 导入对象失败: " + objectName, e);
     }
-    // 结构导入成功后补写对象级/属性级多语言(skipped/failed 跳过)
-    if (item._status !== "failed" && !(r && r.operation === "skipped")) {
-      try {
-        applyLangdataToConfigObject(config, def, objectName);
-      } catch (le) {
-        logger.error("[" + scriptName + "] 多语言补写失败(对象级/属性级): " + objectName
-          + " - " + getErrorMessage(le));
-      }
+    // 结构导入成功后先登记待补写多语言, 等所有对象字段修改完再统一写入
+    if (item._status === "success" && item._operation !== "skipped") {
+      mlPending.push({ def: def, objectName: objectName });
     }
     // 子行盖章(own 清零, sum=该行自身), 再对对象行盖章(own=该行自身, sum=自身+子数组递归)
     stampImportStats(item.attributes, true);
@@ -1266,6 +1274,17 @@ function doImportConfigur(config) {
     grand.ignoreSum += st.ignoreSum;
     merged.results.push(item);
     debugPrint("import " + objectName + " => " + item._status + " " + (item._message || ""));
+  }
+
+  // 全部对象结构处理完成后再补写对象/属性多语言:
+  // 新增对象此时已经 save 完成, 字段/关系也已全部落好, 避免 setMLValue 触发未完成结构的校验。
+  for (var mi = 0; mi < mlPending.length; mi++) {
+    try {
+      applyLangdataToConfigObject(config, mlPending[mi].def, mlPending[mi].objectName);
+    } catch (le) {
+      logger.error("[" + scriptName + "] 多语言补写失败(对象级/属性级): " + mlPending[mi].objectName
+        + " - " + getErrorMessage(le));
+    }
   }
 
   // 顶层三个 Sum 字段 = Σ 各对象行的 sum 字段(含子级递归的全局总数)
@@ -1291,6 +1310,22 @@ function isDeleteMarked(row) {
   }
   return row.delete === true || row.delete === "true"
     || row._delete === true || row._delete === "true";
+}
+
+/**
+ * _syncAttributes 结构对齐时保护平台属性: 这些字段不参与"JSON 中不存在就删除"。
+ * @param {string} name 属性名
+ * @returns {boolean}
+ */
+function isProtectedAttribute(name) {
+  var n = String(name || "").toUpperCase();
+  if (n === "ROWSTAMP" || n === "HASLD" || n === "TENANTID" || n === "TENANTCODE"
+    || n === "LANGCODE" || n === "SITEID" || n === "ORGID"
+    || n === "ITEMSETID" || n === "COMPANYSETID") {
+    return true;
+  }
+  var suffix = "_LONGDESCRIPTION";
+  return n.length > suffix.length && n.substring(n.length - suffix.length) === suffix;
 }
 
 /**
@@ -1509,7 +1544,10 @@ function MaxObject(maxobject) {
   this.textDirection = typeof maxobject.textDirection === "undefined" ? null : maxobject.textDirection;
   this.mainObject = typeof maxobject.mainObject === "undefined" ? true : maxobject.mainObject;
   this.storagePartition = typeof maxobject.storagePartition === "undefined" ? null : maxobject.storagePartition;
-  this.unqiueColumn = typeof maxobject.unqiueColumn === "undefined" ? null : maxobject.unqiueColumn;
+  // 兼容两种拼写: 导出历史字段为 unqiueColumn(拼写错误), 新 JSON 建议 uniqueColumn
+  this.unqiueColumn = (typeof maxobject.uniqueColumn !== "undefined")
+    ? maxobject.uniqueColumn
+    : (typeof maxobject.unqiueColumn === "undefined" ? null : maxobject.unqiueColumn);
   this.languageTable = typeof maxobject.languageTable === "undefined" ? null : maxobject.languageTable;
   this.languageColumn = typeof maxobject.languageColumn === "undefined" ? null : maxobject.languageColumn;
   this.alternateIndex = typeof maxobject.alternateIndex === "undefined" ? null : maxobject.alternateIndex;
@@ -1702,13 +1740,14 @@ MaxObject.prototype.setMboValues = function (config, mbo, cacheUseError) {
         mbo.setValue("ADDROWSTAMP", this.addRowstamp);
       }
       // UNIQUECOLUMNNAME: 新对象在属性循环前设置(与 v1 LIBRARY 一致).
-      // FldMaxObjectCfgUniqueColumnName(action) 会自动 addKeyColumn 创建同名 BIGINT/required/persistent 属性(PK=1),
-      // 后续属性循环会在内存属性集中找到该属性并更新.
-      // 用 NOVALIDATION(2) 跳过校验链(校验器会误判"列已存在"), 但保留事件联动.
+      // FldMaxObjectCfgEntityName.action() 已在设置 ENTITYNAME 时自动创建 <对象名>ID 主键,
+      // 这里用 NOVALIDATION(1) 跳过 validate(跳过"新列必须已存在"的 missinguniquecolattr 校验),
+      // 但保留 action(): changeKeyColumn 会把刚自动创建的 <对象名>ID 主键列就地改名为自定义主键,
+      // 同时补齐 BIGINT/required/persistent/SEQUENCENAME, 不会残留自动主键。
       if (this.unqiueColumn != null && this.unqiueColumn !== "") {
         cacheUseError.ind3 = " new UNIQUECOLUMNNAME=" + this.unqiueColumn;
         if (config.dmDeploySet && !mbo.isForDM()) { mbo.setForDM(true); }
-        mbo.setValue("UNIQUECOLUMNNAME", this.unqiueColumn, 2);
+        mbo.setValue("UNIQUECOLUMNNAME", this.unqiueColumn, MboConstants.NOVALIDATION);
       }
     }
     if (typeof this.internal !== "undefined") {
@@ -1762,6 +1801,36 @@ MaxObject.prototype.setMboValues = function (config, mbo, cacheUseError) {
     if (!this.automaticallySelect) {
       this.viewSelect != null ? mbo.setValue("VIEWSELECT", this.viewSelect, 2) : mbo.setValueNull("VIEWSELECT", 2);
       this.viewFrom != null ? mbo.setValue("VIEWFROM", this.viewFrom, 2) : mbo.setValueNull("VIEWFROM", 2);
+    }
+  }
+
+  // 已存在对象: 在属性循环之前先把旧主键列就地改名为 JSON 指定的主键列。
+  // 这样后面属性循环拿到的已经是"新主键属性", 不会再多建一条同名属性。
+  // 仅当新列尚不存在时改名; 若新旧列都已存在, 留给循环后的 PK 标记切换逻辑处理。
+  if (!this.view && !mbo.toBeAdded() && config.syncUniqueColumn
+    && this.unqiueColumn != null && this.unqiueColumn !== "") {
+    var curUniqueBefore = mbo.getString("UNIQUECOLUMNNAME");
+    if (curUniqueBefore != null && curUniqueBefore !== "" && !curUniqueBefore.equalsIgnoreCase(this.unqiueColumn)) {
+      var preAttrSet = mbo.getMboSet("MAXATTRIBUTECFG");
+      var preOldKey = null;
+      var preNewKey = null;
+      var preAttr = preAttrSet.moveFirst();
+      while (preAttr) {
+        var preName = preAttr.getString("ATTRIBUTENAME");
+        if (!preAttr.toBeDeleted() && !preAttr.getString("CHANGED").equals("R")) {
+          if (preName.equalsIgnoreCase(curUniqueBefore)) { preOldKey = preAttr; }
+          if (preName.equalsIgnoreCase(this.unqiueColumn)) { preNewKey = preAttr; }
+        }
+        preAttr = preAttrSet.moveNext();
+      }
+      _close(preAttrSet);
+      if (preOldKey != null && preNewKey == null) {
+        cacheUseError.ind3 = " rename UNIQUECOLUMNNAME=" + curUniqueBefore + " -> " + this.unqiueColumn;
+        if (config.dmDeploySet && !mbo.isForDM()) { mbo.setForDM(true); }
+        // NOVALIDATION(1): 跳过 validate, 保留 action() -> changeKeyColumn 就地改名并补齐 sequence/required
+        mbo.setValue("UNIQUECOLUMNNAME", this.unqiueColumn, MboConstants.NOVALIDATION);
+        debugPrint("UNIQUECOLUMNNAME renamed in place: " + curUniqueBefore + " -> " + this.unqiueColumn);
+      }
     }
   }
 
@@ -2302,24 +2371,116 @@ MaxObject.prototype.setMboValues = function (config, mbo, cacheUseError) {
     }
   }
 
-  // UNIQUECOLUMNNAME 处理(FldMaxObjectCfgUniqueColumnName, 已反编译核实):
-  // - 校验链: validate() 先调父类 FldMaxAttributeCfgColumnName.validate(), 它查
-  //   MAXATTRIBUTE where objectname/entityname/columnname = 新唯一列(无排除条件), 只要同名属性已存在就抛
-  //   BMXAA0653E "A column with this name already exists" -> 普通 setValue 永远无法把唯一列改成已存在的属性
-  // - 联动在 action()(不受 NOVALIDATION 标志跳过): changeKeyColumn(旧列属性) + addKeyColumn(新列, 不存在才建),
-  //   即清旧唯一列属性、保证新唯一列属性为 BIGINT/required/persistent 并作为键列
-  // - 所以更新路径必须用 NOVALIDATION(2) 设置; 值相同则跳过(避免无谓联动)
-  if (!this.view && !mbo.toBeAdded() && this.unqiueColumn != null && this.unqiueColumn !== "") {
+  // ---- 结构对齐: 删除 JSON attributes 中不存在的属性 (_syncAttributes=true) ----
+  // 实际删除仍需 _enableDelete=true; 否则只记录日志, 便于先 dry-run 观察差异。
+  if (config.syncAttributes && !this.view && typeof attributeSet !== "undefined" && attributeSet) {
+    var keepAttrs = {};
+    for (var ka = 0; ka < this.attributes.length; ka++) {
+      var keepDef = this.attributes[ka];
+      if (keepDef && keepDef.attribute) {
+        keepAttrs[String(keepDef.attribute).toUpperCase()] = true;
+      }
+    }
+    var pruneCurUnique = mbo.getString("UNIQUECOLUMNNAME");
+    var pruneNames = [];
+    var pruneRow = attributeSet.moveFirst();
+    while (pruneRow) {
+      var pruneName = pruneRow.getString("ATTRIBUTENAME");
+      if (pruneName
+        && keepAttrs[pruneName.toUpperCase()] !== true
+        && !pruneRow.toBeDeleted()
+        && !pruneRow.getString("CHANGED").equals("R")
+        && !isProtectedAttribute(pruneName)
+        // 未开启主键同步时, 当前主键列不能删, 否则会触发 missinguniquecolattr
+        && !(pruneCurUnique && pruneName.equalsIgnoreCase(pruneCurUnique) && !config.syncUniqueColumn)) {
+        pruneNames.push(pruneName);
+      }
+      pruneRow = attributeSet.moveNext();
+    }
+    for (var pni = 0; pni < pruneNames.length; pni++) {
+      var pname = pruneNames[pni];
+      var pRow = null;
+      var pIt = attributeSet.moveFirst();
+      while (pIt) {
+        if (pIt.getString("ATTRIBUTENAME").equalsIgnoreCase(pname)
+          && !pIt.toBeDeleted() && !pIt.getString("CHANGED").equals("R")) {
+          pRow = pIt;
+          break;
+        }
+        pIt = attributeSet.moveNext();
+      }
+      if (!pRow) {
+        continue;
+      }
+      if (!config.enableDelete) {
+        logger.warn("[" + scriptName + "] syncAttributes 发现多余属性(未删除, 需 _enableDelete=true): " + pname);
+        continue;
+      }
+      var pIsLdOwner = pRow.getBoolean("ISLDOWNER");
+      pRow.delete();
+      logger.warn("[" + scriptName + "] syncAttributes 删除属性: " + pname);
+      // LD owner 删除时一并删除它的长描述子属性, 避免遗留无主 HASLD/LONGDESCRIPTION
+      if (pIsLdOwner) {
+        var ldName = pname + "_LONGDESCRIPTION";
+        var ldRow = null;
+        var ldIt = attributeSet.moveFirst();
+        while (ldIt) {
+          if (ldIt.getString("ATTRIBUTENAME").equalsIgnoreCase(ldName)
+            && !ldIt.toBeDeleted() && !ldIt.getString("CHANGED").equals("R")) {
+            ldRow = ldIt;
+            break;
+          }
+          ldIt = attributeSet.moveNext();
+        }
+        if (ldRow) {
+          ldRow.delete();
+          logger.warn("[" + scriptName + "] syncAttributes 删除长描述属性: " + ldName);
+        }
+      }
+    }
+  }
+
+  // ---- 主键列对齐 (_syncUniqueColumn=true): 处理新旧主键列都已存在的情况 ----
+  // 新列已在属性循环中创建时, 直接切换 PK 标记并同步 UNIQUECOLUMNNAME(不触发 action,
+  // 避免 changeKeyColumn 把旧列改成同名属性); 新列不存在时才走 changeKeyColumn/addKeyColumn。
+  if (!this.view && !mbo.toBeAdded() && config.syncUniqueColumn
+    && this.unqiueColumn != null && this.unqiueColumn !== "") {
     var curUniqueColumn = mbo.getString("UNIQUECOLUMNNAME");
-    if (curUniqueColumn == null || !curUniqueColumn.equalsIgnoreCase(this.unqiueColumn)) {
+    if (curUniqueColumn != null && curUniqueColumn !== "" && !curUniqueColumn.equalsIgnoreCase(this.unqiueColumn)) {
       cacheUseError.ind2 = "";
-      cacheUseError.ind3 = " setValue UNIQUECOLUMNNAME=" + this.unqiueColumn;
-      // MboValue._setValue 仅在 mbo.isForDM() 时跳过字段校验器(NOVALIDATION 标志不拦截该路径),
-      // 与部署机制一致: dmDeploySet=true 时显式置 DM 标志, 让 action() 联动完成唯一列切换
-      debugPrint("UNIQUECOLUMNNAME change: isForDM(before)=" + mbo.isForDM() + " dmDeploySet=" + config.dmDeploySet);
-      if (config.dmDeploySet && !mbo.isForDM()) { mbo.setForDM(true); }
-      mbo.setValue("UNIQUECOLUMNNAME", this.unqiueColumn, 2);
-      debugPrint("UNIQUECOLUMNNAME after setValue: " + mbo.getString("UNIQUECOLUMNNAME"));
+      cacheUseError.ind3 = " switch UNIQUECOLUMNNAME=" + this.unqiueColumn;
+      var newKeyAttr = null;
+      var oldKeyAttr = null;
+      if (typeof attributeSet !== "undefined" && attributeSet) {
+        var ua = attributeSet.moveFirst();
+        while (ua) {
+          var uaName = ua.getString("ATTRIBUTENAME");
+          if (!ua.toBeDeleted() && !ua.getString("CHANGED").equals("R")) {
+            if (uaName.equalsIgnoreCase(this.unqiueColumn)) { newKeyAttr = ua; }
+            if (uaName.equalsIgnoreCase(curUniqueColumn)) { oldKeyAttr = ua; }
+          }
+          ua = attributeSet.moveNext();
+        }
+      }
+      if (newKeyAttr != null) {
+        if (oldKeyAttr != null && oldKeyAttr != newKeyAttr) {
+          oldKeyAttr.setValueNull("PRIMARYKEYCOLSEQ", MboConstants.NOVALIDATION_AND_NOACTION);
+        }
+        newKeyAttr.setValue("PRIMARYKEYCOLSEQ", 1, MboConstants.NOVALIDATION_AND_NOACTION);
+        if (!newKeyAttr.getBoolean("REQUIRED")) {
+          newKeyAttr.setValue("REQUIRED", true, MboConstants.NOVALIDATION_AND_NOACTION);
+        }
+        var newSeqName = newKeyAttr.getString("SEQUENCENAME");
+        if (newSeqName == null || newSeqName === "") {
+          newKeyAttr.setValue("SEQUENCENAME", this.unqiueColumn + "SEQ", MboConstants.NOVALIDATION_AND_NOACTION);
+        }
+        mbo.setValue("UNIQUECOLUMNNAME", this.unqiueColumn, MboConstants.NOVALIDATION_AND_NOACTION);
+      } else {
+        // 新列不存在: 保留 action(), 由 changeKeyColumn 改名或 addKeyColumn 新建
+        if (config.dmDeploySet && !mbo.isForDM()) { mbo.setForDM(true); }
+        mbo.setValue("UNIQUECOLUMNNAME", this.unqiueColumn, MboConstants.NOVALIDATION);
+      }
+      debugPrint("UNIQUECOLUMNNAME after switch: " + mbo.getString("UNIQUECOLUMNNAME"));
     }
   }
 
