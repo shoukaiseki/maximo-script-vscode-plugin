@@ -30,6 +30,7 @@
 //   _includeExtra=true 额外返回 title/buttonText/explanation/.../msgId
 //   _allLangcode=true 查询/导出时输出 sks:langdata = { 字段: { 语言: 值 } };
 //                     导入时按 sks:langdata 设置多语言, 否则只 setValue("VALUE", value)
+//                     基语言(EN)值需切基语言会话写基表列, 由 applyBaseLangValues 补写
 //   _debug=true       返回 debugMsg
 //   dmDeploySet=true  导入时 MboSet.setDMDeploySet(true)(迁移模式)
 
@@ -997,6 +998,7 @@ function doImport(config) {
   }
 
   var results = importApp(config, rows);
+  // 基础语言(如 EN)值在每行导入时已切会话补写(applyBaseLangValues)
   var added = 0, updated = 0, deleted = 0, failed = 0;
   for (var i = 0; i < results.length; i++) {
     if (results[i]._status === "failed") {
@@ -1118,8 +1120,13 @@ function changeMbo(config, data) {
       var isNew = set.isEmpty();
       mbo = isNew ? set.add() : set.getMbo(0);
       out._operation = isNew ? "added" : "updated";
-      applyMessageFields(config, mbo, data, isNew, cacheUseError);
+      var baseValues = applyMessageFields(config, mbo, data, isNew, cacheUseError);
       set.save();
+      // 基语言(如 EN)值不能用 setMLValue 写基表列, 也不能靠中途切会话语言
+      // (Mbo/MboSet 的语言在创建时按 UserInfo 确定): 保存后使用系统用户(基语言会话)另开 MboSet 补写
+      if (baseValues.length > 0) {
+        applyBaseLangValues(config, msgGroup, msgKey, baseValues);
+      }
       try {
         out["sks:uniqueID"] = String(mbo.getUniqueIDValue());
         out["sks:uniqueIDName"] = String(mbo.getUniqueIDName());
@@ -1161,11 +1168,13 @@ function isDelete(data) {
  * @param {Object} data
  * @param {boolean} isNew
  * @param {Object} cacheUseError
+ * @returns {Array<Object>} 基语言待写值 [{field, value}], 由 applyBaseLangValues 补写到基表列
  */
 function applyMessageFields(config, mbo, data, isNew, cacheUseError) {
   // 仅 _allLangcode=true 时才按 sks:langdata 设置多语言; 否则只写当前语言的 VALUE
   var useLangData = !!(config && config._allLangcode);
   var langData = useLangData ? data["sks:langdata"] : null;
+  var baseValues = [];
 
   setMboValue(mbo, "MSGGROUP", pick(data, "msgGroup", "MSGGROUP"), cacheUseError);
   setMboValue(mbo, "MSGKEY", pick(data, "msgKey", "MSGKEY"), cacheUseError);
@@ -1244,8 +1253,9 @@ function applyMessageFields(config, mbo, data, isNew, cacheUseError) {
 
   applyOptions(mbo, data, isNew, cacheUseError);
   if (useLangData) {
-    applyLangData(mbo, data, cacheUseError);
+    applyLangData(mbo, data, cacheUseError, baseValues);
   }
+  return baseValues;
 }
 
 /**
@@ -1310,15 +1320,18 @@ function resolveOptions(data) {
 /**
  * 设置多语言字段: data["sks:langdata"] = { 属性: { 语言: 值 } }
  * accessModifier 11 = NOVALIDATION(1) | NOACCESSCHECK(2) | NOACTION(8)
+ * 基语言(如 EN)的值不在此写: setMLValue 写不进基表列, 收集到 baseValues 由 applyBaseLangValues 补写
  * @param {psdi.mbo.Mbo} mbo
  * @param {Object} data
  * @param {Object} cacheUseError
+ * @param {Array<Object>} baseValues 基语言待写值收集器
  */
-function applyLangData(mbo, data, cacheUseError) {
+function applyLangData(mbo, data, cacheUseError, baseValues) {
   var langData = data["sks:langdata"];
   if (!langData || typeof langData !== "object") {
     return;
   }
+  var baseLang = getBaseLang();
   for (var field in langData) {
     if (!langData.hasOwnProperty(field)) {
       continue;
@@ -1336,14 +1349,77 @@ function applyLangData(mbo, data, cacheUseError) {
       if (v === undefined || v === null || String(v) === "~null~") {
         continue;
       }
+      var langCode = String(lang).toUpperCase();
+      if (baseLang !== "" && langCode === baseLang) {
+        baseValues.push({ field: field, value: String(v) });
+        continue;
+      }
       try {
-        mbo.setMLValue(field, String(lang).toUpperCase(), String(v), 11);
+        mbo.setMLValue(field, langCode, String(v), 11);
       } catch (e) {
         cacheUseError.ind2 = " mlAttrName=" + field + "@" + lang;
         cacheUseError.ind3 = e.message || String(e);
         logger.error("[" + scriptName + "] applyLangData setMLValue " + field + "@" + lang + " 失败", e);
       }
     }
+  }
+}
+
+/**
+ * 基础语言值补写: 用系统用户(基语言会话)另开 MboSet 写基表列
+ * - setMLValue 只写 L_MAXMESSAGES 译文, 不写 MAXMESSAGES.VALUE 基列
+ * - 中途 userInfo.setLangCode 不会影响已/新建 MboSet 的语言(Mbo 语言在建集时确定),
+ *   因此必须换一个基语言的 UserInfo(系统用户)建集
+ * @param {Object} config
+ * @param {string} msgGroup
+ * @param {string} msgKey
+ * @param {Array<Object>} baseValues [{field, value}]
+ */
+function applyBaseLangValues(config, msgGroup, msgKey, baseValues) {
+  if (!baseValues || baseValues.length === 0) {
+    return;
+  }
+  var baseLang = getBaseLang();
+  var set = null;
+  try {
+    var user = mxserver.getSystemUserInfo();
+    if (!user) {
+      user = config._userInfo;
+    }
+    debugPrint("applyBaseLangValues: baseLang=[" + baseLang + "], userLang=[" + user.getLangCode() + "], fields=" + baseValues.length);
+    var sqlf = new SqlFormat("msggroup = :1 and msgkey = :2");
+    sqlf.setObject(1, OBJECT_NAME, "MSGGROUP", String(msgGroup));
+    sqlf.setObject(2, OBJECT_NAME, "MSGKEY", String(msgKey));
+    set = mxserver.getMboSet(OBJECT_NAME, user);
+    set.setWhere(sqlf.format());
+    set.reset();
+    var mbo = set.getMbo(0);
+    if (mbo === null) {
+      logger.warn("[" + scriptName + "] applyBaseLangValues 未找到消息: " + msgGroup + "/" + msgKey);
+      return;
+    }
+    for (var i = 0; i < baseValues.length; i++) {
+      var pair = baseValues[i];
+      try {
+        if (pair.value === null || pair.value === undefined || String(pair.value) === "~null~") {
+          mbo.setValueNull(pair.field, MboConstants.NOACCESSCHECK);
+        } else {
+          mbo.setValue(pair.field, String(pair.value), MboConstants.NOACCESSCHECK);
+        }
+      } catch (e) {
+        logger.error("[" + scriptName + "] 基础语言 setValue " + pair.field + "@" + baseLang + " 失败", e);
+        debugPrint("基础语言 setValue 失败 " + pair.field + ": " + (e.message || e));
+      }
+    }
+    set.save();
+    try {
+      debugPrint("baseLang 补写 " + msgGroup + "/" + msgKey + " VALUE=[" + mbo.getString("VALUE") + "] modified=" + mbo.isModified("VALUE"));
+    } catch (ignored) { }
+  } catch (e) {
+    logger.error("[" + scriptName + "] 基础语言值补写失败: " + msgGroup + "/" + msgKey, e);
+    debugPrint("基础语言补写失败: " + (e.message || e));
+  } finally {
+    _close(set);
   }
 }
 

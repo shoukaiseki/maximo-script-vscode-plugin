@@ -15,6 +15,8 @@
 //   sm.exportApp(config);                  // 导出全部消息(不分页)
 //   sm.exportApp(config, "system");        // 只导出 MSGGROUP = system
 //   sm.importApp(config, rows);            // 按 MSGGROUP + MSGKEY 新增/更新/删除
+// 多语言: sks:langdata 里基语言(如 EN)的值不能用 setMLValue 写基表列,
+//   全部导入完成后切基础语言会话 setValue 补写(applyBaseLangValues)
 load('nashorn:mozilla_compat.js');
 
 var MXServer = Java.type("psdi.server.MXServer");
@@ -514,6 +516,7 @@ function importApp(config, rows, app) {
 function changeMbo(config, data) {
     var out = { "_status": "success" };
     var ref = null;
+    var baseValues = [];
     var cacheUseError = newCacheUseError();
     cacheUseError.ind1 = " objectName=" + OBJECT_NAME;
     if (!data || typeof data !== "object") {
@@ -556,9 +559,14 @@ function changeMbo(config, data) {
             var isNew = set.isEmpty();
             mbo = isNew ? set.add() : set.getMbo(0);
             out._operation = isNew ? "added" : "updated";
-            applyMessageFields(config, mbo, data, isNew, cacheUseError);
+            baseValues = applyMessageFields(config, mbo, data, isNew, cacheUseError);
         }
         set.save();
+        // 基语言(如 EN)值不能用 setMLValue 写基表列, 也不能靠中途切会话语言:
+        // 保存后用系统用户(基语言会话)另开 MboSet 补写基列
+        if (baseValues.length > 0) {
+            applyBaseLangValues(config, String(msgGroup), String(msgKey), baseValues);
+        }
         out._apiAction = config._apiAction;
         out["sks:objectName"] = OBJECT_NAME;
         out["sks:uuid"] = data["sks:uuid"] || createUuid();
@@ -675,17 +683,23 @@ function applyMessageFields(config, mbo, data, isNew, cacheUseError) {
     // value_zh: 非 ZH 导入时写 ZH 译文
     var valueZh = pick(data, "value_zh", "VALUE_ZH");
     if (valueZh !== null && getConfigLang(config) !== "ZH" && !(hasLangData && langData.hasOwnProperty("VALUE"))) {
-        try {
-            mbo.setMLValue("VALUE", "ZH", String(valueZh), 11);
-        } catch (e) {
-            cacheUseError.ind2 = " mlAttrName=VALUE@ZH";
-            cacheUseError.ind3 = e.message || String(e);
-            logger.error("[" + scriptName + "] setMLValue VALUE@ZH 失败", e);
+        if (getBaseLang() === "ZH") {
+            // ZH 恰为基础语言: 交给 applyBaseLangValues 写基表列
+            baseValues.push({ field: "VALUE", value: String(valueZh) });
+        } else {
+            try {
+                mbo.setMLValue("VALUE", "ZH", String(valueZh), 11);
+            } catch (e) {
+                cacheUseError.ind2 = " mlAttrName=VALUE@ZH";
+                cacheUseError.ind3 = e.message || String(e);
+                logger.error("[" + scriptName + "] setMLValue VALUE@ZH 失败", e);
+            }
         }
     }
 
     applyOptions(mbo, data, isNew, cacheUseError);
-    applyLangData(mbo, data, cacheUseError);
+    applyLangData(mbo, data, cacheUseError, baseValues);
+    return baseValues;
 }
 
 /**
@@ -797,15 +811,18 @@ function getOptionsMask(mbo) {
 /**
  * 设置多语言字段: data["sks:langdata"] = { 属性: { 语言: 值 } }
  * accessModifier 11 = NOVALIDATION(1) | NOACCESSCHECK(2) | NOACTION(8)
+ * 基语言(如 EN)的值不在此写: setMLValue 写不进基表列, 收集到 baseValues 由 applyBaseLangValues 补写
  * @param {psdi.mbo.Mbo} mbo
  * @param {Object} data
  * @param {Object} cacheUseError
+ * @param {Array} baseValues 基语言待写值收集器
  */
-function applyLangData(mbo, data, cacheUseError) {
+function applyLangData(mbo, data, cacheUseError, baseValues) {
     var langData = data["sks:langdata"];
     if (!langData || typeof langData !== "object") {
         return;
     }
+    var baseLang = getBaseLang();
     for (var field in langData) {
         if (!langData.hasOwnProperty(field)) {
             continue;
@@ -823,14 +840,73 @@ function applyLangData(mbo, data, cacheUseError) {
             if (v === undefined || v === null || String(v) === "~null~") {
                 continue;
             }
+            var langCode = String(lang).toUpperCase();
+            if (baseLang !== "" && langCode === baseLang) {
+                if (baseValues) {
+                    baseValues.push({ field: field, value: String(v) });
+                }
+                continue;
+            }
             try {
-                mbo.setMLValue(field, String(lang).toUpperCase(), String(v), 11);
+                mbo.setMLValue(field, langCode, String(v), 11);
             } catch (e) {
                 cacheUseError.ind2 = " mlAttrName=" + field + "@" + lang;
                 cacheUseError.ind3 = e.message || String(e);
                 logger.error("[" + scriptName + "] applyLangData setMLValue " + field + "@" + lang + " 失败", e);
             }
         }
+    }
+}
+
+/**
+ * 基础语言值补写: 用系统用户(基语言会话)另开 MboSet 写基表列
+ * - setMLValue 只写 L_MAXMESSAGES 译文, 不写 MAXMESSAGES.VALUE 基列
+ * - 中途 userInfo.setLangCode 不影响 Mbo/MboSet 语言(建集时确定), 必须换基语言 UserInfo 建集
+ * @param {jscustom.SksMigrateParamConfig} config
+ * @param {string} msgGroup
+ * @param {string} msgKey
+ * @param {Array} baseValues [{field, value}]
+ */
+function applyBaseLangValues(config, msgGroup, msgKey, baseValues) {
+    if (!baseValues || baseValues.length === 0) {
+        return;
+    }
+    var baseLang = getBaseLang();
+    var set = null;
+    try {
+        var user = mxserver.getSystemUserInfo();
+        if (!user) {
+            user = config._userInfo;
+        }
+        var sqlf = new SqlFormat("msggroup = :1 and msgkey = :2");
+        sqlf.setObject(1, OBJECT_NAME, "MSGGROUP", String(msgGroup));
+        sqlf.setObject(2, OBJECT_NAME, "MSGKEY", String(msgKey));
+        set = mxserver.getMboSet(OBJECT_NAME, user);
+        set.setWhere(sqlf.format());
+        set.reset();
+        var mbo = set.getMbo(0);
+        if (!mbo) {
+            logger.warn("[" + scriptName + "] applyBaseLangValues 未找到消息: " + msgGroup + "/" + msgKey);
+            return;
+        }
+        for (var i = 0; i < baseValues.length; i++) {
+            var pair = baseValues[i];
+            try {
+                if (pair.value === null || pair.value === undefined || String(pair.value) === "~null~") {
+                    mbo.setValueNull(pair.field, MboConstants.NOACCESSCHECK);
+                } else {
+                    mbo.setValue(pair.field, String(pair.value), MboConstants.NOACCESSCHECK);
+                }
+            } catch (e) {
+                logger.error("[" + scriptName + "] 基础语言 setValue " + pair.field + "@" + baseLang + " 失败", e);
+            }
+        }
+        set.save();
+        logger.info("[" + scriptName + "] baseLang(" + baseLang + ") 补写 " + msgGroup + "/" + msgKey + " 字段数=" + baseValues.length);
+    } catch (e) {
+        logger.error("[" + scriptName + "] 基础语言值补写失败: " + msgGroup + "/" + msgKey, e);
+    } finally {
+        _close(set, config);
     }
 }
 
@@ -897,6 +973,19 @@ function toInt(value, defaultValue) {
 function getConfigLang(config) {
     var lang = String((config && config._langcode) || "EN").toUpperCase().replace(/[^A-Z0-9_]/g, "");
     return lang === "" ? "EN" : lang;
+}
+
+/**
+ * 系统基础语言(基表字段值所在语言, 如 EN)
+ * @returns {string}
+ */
+function getBaseLang() {
+    try {
+        var lang = mxserver.getBaseLang();
+        return lang === null ? "" : String(lang).toUpperCase();
+    } catch (ignored) {
+        return "";
+    }
 }
 
 /**

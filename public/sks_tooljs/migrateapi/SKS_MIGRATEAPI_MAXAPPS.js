@@ -11,6 +11,15 @@
  *        body: { app, description, where, appIds:[...] }
  *        appIds: 应用名数组, 传了就按 APP in (...) 过滤(选中记录导出)
  *        → { maxappsList:[ ... ] }
+ *   GET/POST ...?_action=appauth
+ *        只查询在 APPLICATIONAUTH 中存在授权的应用, 每行附加 GROUPS(授权安全组)
+ *        body/参数同 query(app, description, tab, where, pageNum, pageSize)
+ *        → { maxappsList:[ 行 + GROUPS:[{GROUPNAME, DESCRIPTION}] ], total, pageNum, pageSize }
+ *   GET/POST ...?_action=appauthDetail&app=xxx
+ *        → { maxappsList:[ 应用信息行 ],
+ *            OPTIONS:[ {OPTIONNAME, DESCRIPTION, GROUPS:[{GROUPNAME, DESCRIPTION}]} ],
+ *            GROUPS:[ {GROUPNAME, DESCRIPTION, OPTIONS:[{OPTIONNAME, DESCRIPTION}]} ] }
+ *        OPTIONS/GROUPS 的描述均按 _langcode 取当前语言(签名描述取 SIGOPTION/L_SIGOPTION)
  *
  * 参数:
  *   _langcode=ZH       会话语言(DESCRIPTION 返回该语言译文, 没有译文时回退基础语言)
@@ -115,7 +124,13 @@ function process() {
   if (action === "export") {
     return doExport(config);
   }
-  throw new MXApplicationException("#", "未知 _action: " + action + " (可用: query/detail/export)");
+  if (action === "appauth") {
+    return doAppAuthQuery(config);
+  }
+  if (action === "appauthDetail" || action === "appAuthDetail") {
+    return doAppAuthDetail(config);
+  }
+  throw new MXApplicationException("#", "未知 _action: " + action + " (可用: query/detail/export/appauth/appauthDetail)");
 }
 
 function getAction() {
@@ -626,3 +641,356 @@ function resolveMboLangValue(mbo, langcode) {
   }
   return mboStr(mbo, ML_FIELD);
 }
+
+// ---------------------------------------------------------------------------
+// 应用安全组授权(APPLICATIONAUTH)
+// ---------------------------------------------------------------------------
+
+/** 只保留 APPLICATIONAUTH 中存在授权的应用 */
+function appAuthExistsCond() {
+  return "exists (select 1 from applicationauth aa where aa.app = MAXAPPS.APP)";
+}
+
+function doAppAuthQuery(config) {
+  var where = "(" + buildWhere(config) + ") and " + appAuthExistsCond();
+  var pageNum = toInt(bodyOrParam(config, ["pageNum", "page"]), 0);
+  var pageSize = toInt(bodyOrParam(config, ["pageSize", "limit"]), 0);
+  var paginated = pageNum > 0 && pageSize > 0;
+  var page = paginated ? { pageNum: pageNum, pageSize: pageSize } : null;
+
+  var found = queryApps(config, where, page);
+  attachAppGroups(config, found.maxappsList);
+  debugPrint("appauth maxapps=" + found.maxappsList.length + ", total=" + found.total);
+
+  var result = { maxappsList: found.maxappsList, total: found.total };
+  if (paginated) {
+    result.pageNum = pageNum;
+    result.pageSize = pageSize;
+  }
+  return result;
+}
+
+function doAppAuthDetail(config) {
+  var app = bodyOrParam(config, ["app", "APP"]);
+  if (app === null) {
+    throw new MXApplicationException("#", "app 不能为空");
+  }
+  var appName = String(app).trim().toUpperCase();
+  var found = queryApps(config, "upper(MAXAPPS.APP) = '" + escapeSql(appName) + "'", null);
+  var detail = buildAppAuthDetail(config, appName);
+  return {
+    maxappsList: found.maxappsList,
+    OPTIONS: detail.OPTIONS,
+    GROUPS: detail.GROUPS
+  };
+}
+
+/** 列表行附加 GROUPS: [{GROUPNAME, DESCRIPTION}] */
+function attachAppGroups(config, rows) {
+  if (!rows || rows.length === 0) {
+    return;
+  }
+  var appIn = [];
+  var byApp = {};
+  var seen = {};
+  var groupNames = [];
+  var i;
+  for (i = 0; i < rows.length; i++) {
+    var app = rows[i].APP;
+    if (!app) {
+      continue;
+    }
+    if (!byApp[app]) {
+      byApp[app] = [];
+      appIn.push("'" + escapeSql(app) + "'");
+    }
+  }
+  if (appIn.length === 0) {
+    return;
+  }
+
+  var set = null;
+  try {
+    set = mxserver.getMboSet("APPLICATIONAUTH", config._userInfo);
+    set.setFlag(MboConstants.DISCARDABLE, true);
+    set.setWhere("app in (" + appIn.join(",") + ")");
+    set.reset();
+    var total = set.count();
+    for (i = 0; i < total; i++) {
+      var mbo = set.getMbo(i);
+      if (!mbo) {
+        continue;
+      }
+      var rowApp = mboStr(mbo, "APP");
+      var groupName = mboStr(mbo, "GROUPNAME");
+      if (!rowApp || !groupName || !byApp[rowApp]) {
+        continue;
+      }
+      var key = rowApp + "|" + groupName;
+      if (seen[key]) {
+        continue;
+      }
+      seen[key] = true;
+      byApp[rowApp].push({ GROUPNAME: groupName, DESCRIPTION: null });
+      if (groupNames.indexOf(groupName) < 0) {
+        groupNames.push(groupName);
+      }
+    }
+  } catch (e) {
+    logger.warn("[" + scriptName + "] 查询 APPLICATIONAUTH 失败: " + (e.message || String(e)));
+  } finally {
+    closeSet(set);
+  }
+
+  var descMap = queryGroupDescriptions(config, groupNames);
+  for (i = 0; i < rows.length; i++) {
+    var list = rows[i].APP ? byApp[rows[i].APP] : null;
+    if (!list) {
+      continue;
+    }
+    for (var j = 0; j < list.length; j++) {
+      list[j].DESCRIPTION = descMap[list[j].GROUPNAME] || null;
+    }
+    rows[i].GROUPS = list;
+  }
+}
+
+/** 应用授权详情: 权限(签名)视角 + 安全组视角 */
+function buildAppAuthDetail(config, appName) {
+  var optionMap = {};
+  var optionOrder = [];
+  var groupMap = {};
+  var groupOrder = [];
+  var groupNames = [];
+  var pairSeen = {};
+  var set = null;
+  var i;
+  try {
+    set = mxserver.getMboSet("APPLICATIONAUTH", config._userInfo);
+    set.setFlag(MboConstants.DISCARDABLE, true);
+    set.setWhere("app = '" + escapeSql(appName) + "'");
+    set.reset();
+    var total = set.count();
+    for (i = 0; i < total; i++) {
+      var mbo = set.getMbo(i);
+      if (!mbo) {
+        continue;
+      }
+      var optName = mboStr(mbo, "OPTIONNAME");
+      if (optName === null) {
+        optName = "";
+      }
+      var groupName = mboStr(mbo, "GROUPNAME");
+      if (!groupName) {
+        continue;
+      }
+      var pairKey = optName + "|" + groupName;
+      if (pairSeen[pairKey]) {
+        continue;
+      }
+      pairSeen[pairKey] = true;
+
+      var option = optionMap[optName];
+      if (!option) {
+        option = { OPTIONNAME: optName, DESCRIPTION: null, GROUPS: [] };
+        optionMap[optName] = option;
+        optionOrder.push(optName);
+      }
+      option.GROUPS.push({ GROUPNAME: groupName, DESCRIPTION: null });
+
+      var group = groupMap[groupName];
+      if (!group) {
+        group = { GROUPNAME: groupName, DESCRIPTION: null, OPTIONS: [] };
+        groupMap[groupName] = group;
+        groupOrder.push(groupName);
+        groupNames.push(groupName);
+      }
+      group.OPTIONS.push({ OPTIONNAME: optName, DESCRIPTION: null });
+    }
+  } catch (e) {
+    logger.warn("[" + scriptName + "] 查询应用授权失败: " + (e.message || String(e)));
+  } finally {
+    closeSet(set);
+  }
+
+  var groupDesc = queryGroupDescriptions(config, groupNames);
+  var sigDesc = querySigDescriptions(config, appName);
+  var options = [];
+  for (i = 0; i < optionOrder.length; i++) {
+    var optionRow = optionMap[optionOrder[i]];
+    optionRow.DESCRIPTION = sigDesc[optionRow.OPTIONNAME] || null;
+    for (var j = 0; j < optionRow.GROUPS.length; j++) {
+      optionRow.GROUPS[j].DESCRIPTION = groupDesc[optionRow.GROUPS[j].GROUPNAME] || null;
+    }
+    options.push(optionRow);
+  }
+  var groups = [];
+  for (i = 0; i < groupOrder.length; i++) {
+    var groupRow = groupMap[groupOrder[i]];
+    groupRow.DESCRIPTION = groupDesc[groupRow.GROUPNAME] || null;
+    for (var k = 0; k < groupRow.OPTIONS.length; k++) {
+      groupRow.OPTIONS[k].DESCRIPTION = sigDesc[groupRow.OPTIONS[k].OPTIONNAME] || null;
+    }
+    groups.push(groupRow);
+  }
+  return { OPTIONS: options, GROUPS: groups };
+}
+
+/** 安全组描述(MAXGROUP.DESCRIPTION 多语言, 按会话语言) */
+function queryGroupDescriptions(config, names) {
+  var map = {};
+  if (!names || names.length === 0) {
+    return map;
+  }
+  var quoted = [];
+  for (var i = 0; i < names.length; i++) {
+    quoted.push("'" + escapeSql(names[i]) + "'");
+  }
+  var langcode = String(config._langcode || "").toUpperCase();
+  var set = null;
+  try {
+    set = mxserver.getMboSet("MAXGROUP", config._userInfo);
+    set.setFlag(MboConstants.DISCARDABLE, true);
+    set.setWhere("groupname in (" + quoted.join(",") + ")");
+    set.reset();
+    var total = set.count();
+    for (var j = 0; j < total; j++) {
+      var mbo = set.getMbo(j);
+      if (!mbo) {
+        continue;
+      }
+      var name = mboStr(mbo, "GROUPNAME");
+      if (!name) {
+        continue;
+      }
+      map[name] = resolveMboLangValue(mbo, langcode);
+    }
+  } catch (e) {
+    logger.warn("[" + scriptName + "] 查询安全组描述失败: " + (e.message || String(e)));
+  } finally {
+    closeSet(set);
+  }
+  return map;
+}
+
+/** 签名描述(SIGOPTION + L_SIGOPTION, 按会话语言) */
+function querySigDescriptions(config, appName) {
+  var map = {};
+  var conn = null;
+  try {
+    conn = getConnection(config);
+    var lang = String(config._langcode || getBaseLang() || "EN").toUpperCase().replace(/'/g, "''");
+    var rows = queryRows(conn,
+      "select s.optionname, s.description as base_desc, ls.description as l_desc" +
+      " from sigoption s left join l_sigoption ls on ls.ownerid = s.sigoptionid" +
+      " and ls.langcode = '" + lang + "'" +
+      " where s.app = '" + escapeSql(appName) + "'");
+    for (var i = 0; i < rows.length; i++) {
+      var desc = rows[i].L_DESC;
+      if (desc === null || desc === undefined || desc === "") {
+        desc = rows[i].BASE_DESC;
+      }
+      map[String(rows[i].OPTIONNAME)] = (desc === "" || desc === undefined) ? null : desc;
+    }
+  } catch (e) {
+    logger.warn("[" + scriptName + "] 查询签名描述失败, 跳过: " + (e.message || String(e)));
+  }
+  return map;
+}
+
+// ---------------------------------------------------------------------------
+// JDBC 工具(与 SKS_MIGRATEAPI_SECURGROUP 保持一致)
+// ---------------------------------------------------------------------------
+
+function getConnection(config) {
+  var connKey = config._userInfo.getConnectionKey();
+  var conn = null;
+  for (var i = 0; i < 3; i++) {
+    conn = mxserver.getDBManager().getConnection(connKey);
+    if (conn && !isConnClosed(conn)) {
+      return conn;
+    }
+    try {
+      mxserver.getDBManager().freeConnection(connKey, conn);
+    } catch (ignored) {
+    }
+  }
+  return conn;
+}
+
+function isConnClosed(conn) {
+  try {
+    return !conn || conn.isClosed();
+  } catch (e) {
+    return true;
+  }
+}
+
+function queryRows(conn, sql) {
+  var stmt = null;
+  var rs = null;
+  try {
+    stmt = conn.prepareStatement(sql);
+    rs = stmt.executeQuery();
+    var md = rs.getMetaData();
+    var colCount = md.getColumnCount();
+    var rows = [];
+    while (rs.next()) {
+      var row = {};
+      for (var i = 1; i <= colCount; i++) {
+        // getColumnLabel: DB2 JDBC 下别名列必须用 label 取, 否则会互相覆盖
+        var col = String(md.getColumnLabel(i)).toUpperCase();
+        if (col === "ROWSTAMP") {
+          continue;
+        }
+        row[col] = readColumn(rs, i, md.getColumnType(i));
+      }
+      rows.push(row);
+    }
+    return rows;
+  } finally {
+    closeRs(rs);
+    closeStmt(stmt);
+  }
+}
+
+function readColumn(rs, index, sqlType) {
+  var v = rs.getObject(index);
+  if (v === null || typeof v === "undefined") {
+    return "";
+  }
+  var Types = Java.type("java.sql.Types");
+  switch (sqlType) {
+    case Types.INTEGER:
+    case Types.SMALLINT:
+    case Types.TINYINT:
+      return rs.getInt(index);
+    case Types.BIGINT:
+      return Number(rs.getLong(index));
+    case Types.FLOAT:
+    case Types.REAL:
+    case Types.DOUBLE:
+    case Types.DECIMAL:
+    case Types.NUMERIC:
+      return rs.getDouble(index);
+    case Types.BOOLEAN:
+    case Types.BIT:
+      return rs.getBoolean(index) ? "1" : "0";
+    default:
+      var s = rs.getString(index);
+      return s === null ? "" : s;
+  }
+}
+
+function closeRs(rs) {
+  if (rs) {
+    try { rs.close(); } catch (ignored) { }
+  }
+}
+
+function closeStmt(stmt) {
+  if (stmt) {
+    try { stmt.close(); } catch (ignored) { }
+  }
+}
+

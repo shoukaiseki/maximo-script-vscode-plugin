@@ -1,6 +1,6 @@
 {
   "autoscript": "SKS_MIGRATEAPI_MAXAPPS",
-  "description": "应用(MAXAPPS)多语言迁移API(查询/详情/导出)",
+  "description": "应用(MAXAPPS)多语言迁移API(查询/详情/导出/安全组授权查询)",
   "version": "1.0.0",
   "active": 1,
   "loglevel": "INFO",
