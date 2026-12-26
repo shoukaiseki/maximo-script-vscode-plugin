@@ -36,6 +36,7 @@ interface ConfigData {
   pushXmlAlwaysUseMaxauth: boolean;  // 推送 XML 时始终使用 MAXAUTH 认证方式
   debugPort?: number;  // 脚本调试端口（脚本调试使用, 默认 9229）
   debugHostname?: string;  // 脚本调试主机名（可选），留空按服务器地址解析
+  envHidden?: boolean;  // 隐藏环境：推送多个环境 / 导入到多个环境时不显示该环境
   autoCreateExportDir: boolean;  // 导出脚本时自动生成带时间戳的目录
   maxobjectSimpleMode: boolean;  // MAXOBJECT 导出精简模式（忽略默认值）
   exportMaxobjectDirectory: string;
@@ -132,6 +133,7 @@ const App: React.FC = () => {
     pushXmlAlwaysUseMaxauth: true,  // 推送 XML 时始终使用 MAXAUTH 认证方式，默认为 true
     debugPort: 9229,  // 脚本调试端口，默认 9229
     debugHostname: '',  // 脚本调试主机名（可选），留空按服务器地址解析
+    envHidden: false,  // 隐藏环境：推送多个环境 / 导入到多个环境时不显示
     autoCreateExportDir: true,  // 默认自动生成导出目录
     maxobjectSimpleMode: false,  // MAXOBJECT 导出精简模式（忽略默认值）
     exportMaxobjectDirectory: '',
@@ -491,7 +493,8 @@ const App: React.FC = () => {
             langcode: envData.langcode || '',  // 语言代码，空字符串表示未设置
             pushXmlAlwaysUseMaxauth: envData.pushXmlAlwaysUseMaxauth !== undefined ? envData.pushXmlAlwaysUseMaxauth : true,  // 推送 XML 时始终使用 MAXAUTH，默认为 true
             debugPort: envData.debugPort !== undefined ? envData.debugPort : 9229,  // 脚本调试端口
-            debugHostname: envData.debugHostname || ''  // 脚本调试主机名（可选）
+            debugHostname: envData.debugHostname || '',  // 脚本调试主机名（可选）
+            envHidden: envData.envHidden === true  // 隐藏环境：推送/导入到多个环境时不显示
           }));
           setHasChanges(true); // 标记有未保存的变更
           break;
@@ -1240,6 +1243,21 @@ const App: React.FC = () => {
               <small style={{ color: 'var(--vscode-descriptionForeground)' }}>
                 💡 在输入框中输入环境名称（已有环境或新环境），点击“切换环境”可从列表选择，修改后点击“保存环境”
               </small>
+            </div>
+
+            <div className="form-group">
+              <div className="checkbox-group">
+                <input
+                  type="checkbox"
+                  id="envHidden"
+                  checked={config.envHidden === true}
+                  onChange={(e) => updateConfig({ envHidden: e.target.checked })}
+                />
+                <label htmlFor="envHidden" style={{ margin: 0 }}>隐藏该环境（推送多个环境 / 导入到多个环境时不显示）</label>
+              </div>
+              <div className="help-text">
+                勾选后点击“保存环境”生效；隐藏的环境仍可在“切换环境”中选择和使用，只是不出现在多环境推送与导入的候选列表中
+              </div>
             </div>
             
             <div className="form-group">

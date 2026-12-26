@@ -18,6 +18,7 @@ export interface EnvironmentConfig {
   completionMode?: string;
   langcode: string;  // 语言代码，默认 en
   pushXmlAlwaysUseMaxauth?: boolean;  // 推送 XML 时始终使用 MAXAUTH 认证方式，默认为 true
+  envHidden?: boolean;  // 隐藏环境：多环境推送 / 导入到多个环境的候选列表不显示（仍可切换使用）
 }
 
 /**

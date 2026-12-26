@@ -500,7 +500,8 @@ private _getWebviewContent(extensionUri: vscode.Uri): string {
         langcode: data.langcode || '',  // 语言代码，空字符串表示未设置
         pushXmlAlwaysUseMaxauth: data.pushXmlAlwaysUseMaxauth !== undefined ? data.pushXmlAlwaysUseMaxauth : true,  // 推送 XML 时始终使用 MAXAUTH
         debugPort: typeof data.debugPort === 'number' ? data.debugPort : 9229,  // 脚本调试端口
-        debugHostname: data.debugHostname || ''  // 脚本调试主机名（可选），留空按服务器地址解析
+        debugHostname: data.debugHostname || '',  // 脚本调试主机名（可选），留空按服务器地址解析
+        envHidden: data.envHidden === true  // 隐藏环境：多环境推送 / 导入到多个环境不显示
       };
       
       const saveResult = envConfig.upsertEnvironment(environmentConfig);

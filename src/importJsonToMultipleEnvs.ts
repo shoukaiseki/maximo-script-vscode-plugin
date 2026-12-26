@@ -107,7 +107,9 @@ const SPECS: Record<JsonImportKind, ImportSpec> = {
     options: [
       { key: 'importMl', label: '导入多语言数据（sks:langdata，取消勾选只导入结构）', picked: true },
       { key: 'dmDeploySet', label: 'dmDeploySet（迁移模式：sameAs 引用的对象/属性目标环境不存在时需开启）', picked: false },
-      { key: 'enableDelete', label: '启用删除字段（JSON 中 delete:true 的属性实际删除）', picked: false }
+      { key: 'enableDelete', label: '启用删除字段（JSON 中 delete:true 的属性会实际删除，默认只跳过；delete:true 的行不导入多语言）', picked: false },
+      { key: 'syncUniqueColumn', label: '同步主键列（以 JSON unqiueColumn 为准：新增对象直接用自定义主键，已有对象把旧主键列就地改名）', picked: true },
+      { key: 'syncAttributes', label: '按 JSON 对齐属性（删除 JSON attributes 中不存在的属性；需同时勾选启用删除字段才会实际删除）', picked: false }
     ],
     buildQuery(selected, env) {
       const q: Record<string, string> = {
@@ -117,6 +119,12 @@ const SPECS: Record<JsonImportKind, ImportSpec> = {
       };
       if (selected.indexOf('enableDelete') >= 0) {
         q._enableDelete = 'true';
+      }
+      if (selected.indexOf('syncUniqueColumn') >= 0) {
+        q._syncUniqueColumn = 'true';
+      }
+      if (selected.indexOf('syncAttributes') >= 0) {
+        q._syncAttributes = 'true';
       }
       if (selected.indexOf('importMl') >= 0) {
         q._allLangcode = 'true';
@@ -537,7 +545,10 @@ export class ImportJsonPanel {
         rows: this.countRows(spec)
       };
     });
-    const envs = loadEnvironments().map(e => ({ envnum: e.envnum, serverUrl: e.serverUrl }));
+    // 已设置隐藏的环境不在导入候选列表中显示
+    const envs = loadEnvironments()
+      .filter(e => !e.envHidden)
+      .map(e => ({ envnum: e.envnum, serverUrl: e.serverUrl }));
     this.panel.webview.postMessage({
       command: 'init',
       filePath: this.filePath,

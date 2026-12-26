@@ -137,9 +137,10 @@ export class PushToMultipleEnvs {
    * @param showRedeployOption 是否显示"重新部署脚本"勾选项（XML 推送时不需要）
    */
   static async pickEnvironments(showRedeployOption: boolean): Promise<{ envs: EnvironmentConfig[]; redeploy: boolean } | undefined> {
-    const envs = loadEnvironments();
+    // 已设置隐藏的环境不在多环境推送候选列表中显示
+    const envs = loadEnvironments().filter(env => !env.envHidden);
     if (!envs || envs.length === 0) {
-      vscode.window.showWarningMessage('未找到任何环境配置，请先在配置面板中保存环境');
+      vscode.window.showWarningMessage('未找到可用的环境配置，请先在配置面板中保存环境（已隐藏的环境不会显示）');
       return undefined;
     }
 
